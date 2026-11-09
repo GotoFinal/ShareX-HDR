@@ -358,6 +358,7 @@ namespace ShareX
                         }
                     };
 
+                    quickTaskMenu.Cancelled += metadata.Dispose;
                     quickTaskMenu.ShowMenu();
 
                     return;

@@ -48,6 +48,10 @@ public sealed class QuickTaskMenu
 {
     public delegate void TaskInfoSelectedEventHandler(QuickTaskInfo? taskInfo);
     public event TaskInfoSelectedEventHandler? TaskInfoSelected;
+    public event Action? Cancelled;
+
+    private bool _captureAccepted;
+    private bool _cancellationRaised;
 
     private ContextMenu? _menu;
     private Window? _placementWindow;
@@ -60,10 +64,12 @@ public sealed class QuickTaskMenu
     private void ShowMenuCore()
     {
         CloseMenu();
+        _captureAccepted = false;
+        _cancellationRaised = false;
 
         ContextMenu menu = new();
         MenuItem continueItem = CreateActionItem(Strings.QuickTaskMenu_ShowMenu_Continue,
-            AppIcons.CirclePlay, () => OnTaskInfoSelected(null));
+            AppIcons.CirclePlay, () => OnTaskInfoSelected(null), acceptCapture: true);
         menu.Items.Add(continueItem);
         menu.Items.Add(new Separator());
 
@@ -75,7 +81,7 @@ public sealed class QuickTaskMenu
                 {
                     string icon = MainMenuBuilder.GetAfterCaptureTaskIcon(taskInfo.AfterCaptureTasks.GetFlags().FirstOrDefault());
                     MenuItem item = CreateActionItem(taskInfo.ToString(), icon,
-                        () => OnTaskInfoSelected(taskInfo));
+                        () => OnTaskInfoSelected(taskInfo), acceptCapture: true);
                     menu.Items.Add(item);
                 }
                 else
@@ -142,7 +148,11 @@ public sealed class QuickTaskMenu
                 popup.VerticalOffset = -center.Y;
             }
         };
-        menu.Closed += (_, _) => ClosePlacementWindow(menu, placementWindow);
+        menu.Closed += (_, _) =>
+        {
+            NotifyCancelled();
+            ClosePlacementWindow(menu, placementWindow);
+        };
         placementWindow.Closed += (_, _) => CloseContextMenu(menu, placementWindow);
         placementWindow.Show();
         placementWindow.Position = placementPosition;
@@ -151,7 +161,7 @@ public sealed class QuickTaskMenu
         Dispatcher.UIThread.Post(() => continueItem.Focus(), DispatcherPriority.Input);
     }
 
-    private MenuItem CreateActionItem(string header, string? icon, Action? action)
+    private MenuItem CreateActionItem(string header, string? icon, Action? action, bool acceptCapture = false)
     {
         MenuItem item = new() { Header = header };
         item.Classes.Add("compact-menu-item");
@@ -171,6 +181,8 @@ public sealed class QuickTaskMenu
 
         item.Click += (_, _) =>
         {
+            // Mark acceptance before closing: the actual callback is queued after Closed.
+            _captureAccepted = acceptCapture;
             CloseMenu();
             if (action != null)
             {
@@ -179,6 +191,15 @@ public sealed class QuickTaskMenu
         };
 
         return item;
+    }
+
+    private void NotifyCancelled()
+    {
+        if (!_captureAccepted && !_cancellationRaised)
+        {
+            _cancellationRaised = true;
+            Cancelled?.Invoke();
+        }
     }
 
     private void CloseMenu()

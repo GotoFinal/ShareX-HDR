@@ -52,20 +52,28 @@ namespace ShareX
             if (!bounds.IsEmpty)
             {
                 Bitmap bmp = TaskHelpers.GetScreenshot(taskSettings).CaptureRectangle(bounds);
-                IReadOnlyList<Rectangle> regions = RegionCaptureIntegration.LastRegionRectangles;
-
-                if (bmp != null && regions.Count > 1)
+                try
                 {
-                    List<Rectangle> localRegions = regions
-                        .Select(region => new Rectangle(region.X - bounds.X, region.Y - bounds.Y, region.Width, region.Height))
-                        .ToList();
+                    IReadOnlyList<Rectangle> regions = RegionCaptureIntegration.LastRegionRectangles;
 
-                    Bitmap masked = RegionCaptureTasks.ApplyRegionMask(bmp, localRegions);
-                    bmp.Dispose();
-                    bmp = masked;
+                    if (bmp != null && regions.Count > 1)
+                    {
+                        List<Rectangle> localRegions = regions
+                            .Select(region => new Rectangle(region.X - bounds.X, region.Y - bounds.Y, region.Width, region.Height))
+                            .ToList();
+
+                        Bitmap masked = RegionCaptureTasks.ApplyRegionMask(bmp, localRegions);
+                        bmp.Dispose();
+                        bmp = masked;
+                    }
+
+                    return new TaskMetadata(bmp);
                 }
-
-                return new TaskMetadata(bmp);
+                catch
+                {
+                    bmp?.Dispose();
+                    throw;
+                }
             }
 
             return null;
