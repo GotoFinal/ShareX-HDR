@@ -179,13 +179,11 @@ public static class WindowsImageInterop
         return (System.Drawing.Icon)icon.Clone();
     }
 
-    private static unsafe void SetOpaque(SKBitmap bitmap)
+    private static void SetOpaque(SKBitmap image)
     {
-        for (int y = 0; y < bitmap.Height; y++)
-        {
-            byte* row = (byte*)bitmap.GetPixels() + y * bitmap.RowBytes;
-            for (int x = 0; x < bitmap.Width; x++) row[x * 4 + 3] = 255;
-        }
-        bitmap.NotifyPixelsChanged();
+        Span<byte> bitmap = image.GetPixelSpan();
+        int size = bitmap.Length;
+        for (var i = 3; i < size; i += 4) bitmap[i] = 255;
+        image.NotifyPixelsChanged();
     }
 }

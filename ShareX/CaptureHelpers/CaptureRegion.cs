@@ -55,42 +55,53 @@ namespace ShareX
                 ? CaptureHelpers.GetActiveScreenBounds()
                 : CaptureHelpers.GetScreenBounds();
 
-            SKBitmap frozenScreenshot;
-            using (Bitmap canvas = activeMonitorMode
+            SKBitmap frozenScreenshot = activeMonitorMode
                 ? screenshot.CaptureActiveMonitor()
-                : screenshot.CaptureFullscreen())
+                : screenshot.CaptureFullscreen();
+            if (frozenScreenshot == null)
             {
-                frozenScreenshot = canvas.Copy();
+                return null;
             }
 
             SKBitmap cursorBitmap = null;
-            Point cursorPosition = Point.Empty;
-
-            if (taskSettings.CaptureSettings.ShowCursor)
+            AvaloniaRegionCaptureRequest request;
+            try
             {
-                CursorData cursorData = new CursorData();
-                if (cursorData.IsVisible)
+                Point cursorPosition = Point.Empty;
+
+                if (taskSettings.CaptureSettings.ShowCursor)
                 {
-                    using Bitmap cursor = cursorData.ToBitmap(frozenScreenshot, screenBounds.Location);
-                    cursorBitmap = cursor.Copy();
-                    cursorPosition = new Point(
-                        cursorData.DrawPosition.X - screenBounds.X,
-                        cursorData.DrawPosition.Y - screenBounds.Y);
+                    CursorData cursorData = new CursorData();
+                    if (cursorData.IsVisible)
+                    {
+                        using Bitmap cursor = cursorData.ToBitmap(frozenScreenshot, screenBounds.Location);
+                        cursorBitmap = cursor.Copy();
+                        cursorPosition = new Point(
+                            cursorData.DrawPosition.X - screenBounds.X,
+                            cursorData.DrawPosition.Y - screenBounds.Y);
+                    }
                 }
+
+                request = new AvaloniaRegionCaptureRequest
+                {
+                    Screenshot = frozenScreenshot,
+                    ScreenBounds = screenBounds,
+                    RegionCaptureOptions = taskSettings.CaptureSettingsReference.RegionCaptureOptions,
+                    ImageEditorOptions = taskSettings.ToolsSettingsReference.ImageEditorOptions,
+                    EnableAnnotations = !taskSettings.AdvancedSettings.RegionCaptureDisableAnnotation,
+                    AllowMultipleRegions = true,
+                    CursorBitmap = cursorBitmap,
+                    CursorPosition = cursorPosition
+                };
+            }
+            catch
+            {
+                frozenScreenshot.Dispose();
+                cursorBitmap?.Dispose();
+                throw;
             }
 
-            AvaloniaRegionCaptureRequest request = new AvaloniaRegionCaptureRequest
-            {
-                Screenshot = frozenScreenshot,
-                ScreenBounds = screenBounds,
-                RegionCaptureOptions = taskSettings.CaptureSettingsReference.RegionCaptureOptions,
-                ImageEditorOptions = taskSettings.ToolsSettingsReference.ImageEditorOptions,
-                EnableAnnotations = !taskSettings.AdvancedSettings.RegionCaptureDisableAnnotation,
-                AllowMultipleRegions = true,
-                CursorBitmap = cursorBitmap,
-                CursorPosition = cursorPosition
-            };
-
+            // The integration owns both bitmaps from this point, including startup failures.
             AvaloniaRegionCaptureResult result = await RegionCaptureIntegration.CaptureAsync(request);
             if (result == null)
             {

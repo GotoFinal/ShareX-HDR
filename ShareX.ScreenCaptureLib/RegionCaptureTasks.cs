@@ -115,12 +115,12 @@ public static class RegionCaptureTasks
             ? CaptureHelpers.GetActiveScreenBounds()
             : CaptureHelpers.GetScreenBounds();
 
-        SKBitmap frozenScreenshot;
-        using (Bitmap canvas = options.ActiveMonitorMode
+        SKBitmap frozenScreenshot = options.ActiveMonitorMode
             ? screenshot.CaptureActiveMonitor()
-            : screenshot.CaptureFullscreen())
+            : screenshot.CaptureFullscreen();
+        if (frozenScreenshot == null)
         {
-            frozenScreenshot = canvas.Copy();
+            return null;
         }
 
         AvaloniaRegionCaptureRequest request = new AvaloniaRegionCaptureRequest
