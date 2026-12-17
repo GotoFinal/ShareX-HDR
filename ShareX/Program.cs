@@ -589,6 +589,7 @@ namespace ShareX
         {
             Dictionary<string, string> specialFolders = new Dictionary<string, string>();
             specialFolders.Add("ShareXImageEffects", ImageEffectsFolder);
+            specialFolders.Add("ShareXAppDir", AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             HelpersOptions.ShareXSpecialFolders = specialFolders;
         }
 
