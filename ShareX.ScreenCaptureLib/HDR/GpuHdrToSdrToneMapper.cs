@@ -36,7 +36,7 @@ namespace ShareX.ScreenCaptureLib
         private const string ShaderResourceName = "ShareX.ScreenCaptureLib.HDR.HdrToneMap.hlsl";
         private const string AnalysisShaderResourceName = "ShareX.ScreenCaptureLib.HDR.HdrAnalyze.hlsl";
         private const uint D3DCompileOptimizationLevel3 = 1u << 15;
-        private const int MaximumCachedPreviewSizes = 2;
+        private const int MaximumCachedPreviewSizes = 1;
         private const int SharedSessionIdleMilliseconds = 10000;
         private static readonly Lazy<CompiledShaders> Shaders = new Lazy<CompiledShaders>(CompileShaders);
         private static readonly object sharedSessionSync = new object();
@@ -845,6 +845,8 @@ namespace ShareX.ScreenCaptureLib
                     }
 
                     resourceCache.Clear();
+                    context.ClearState();
+                    context.Flush();
                     context.Dispose();
                     device.Dispose();
                     disposed = true;

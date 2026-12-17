@@ -26,12 +26,14 @@ namespace ShareX.ScreenCaptureLib
     internal static unsafe class GpuHdrPqPixelConverter
     {
         private const string ShaderResourceName = "ShareX.ScreenCaptureLib.HDR.HdrEncodePq.hlsl";
+        private const int SessionIdleMilliseconds = 10000;
         private static readonly object SessionSync = new object();
         private static readonly Lazy<byte[]> Shader = new Lazy<byte[]>(() =>
             GpuHdrToSdrToneMapper.CompileComputeShaderResource(
                 ShaderResourceName,
                 "EncodeMain"));
         private static Session session;
+        private static System.Threading.Timer sessionExpirationTimer;
 
         internal static void Prewarm()
         {
@@ -39,7 +41,11 @@ namespace ShareX.ScreenCaptureLib
             {
                 lock (SessionSync)
                 {
+                    sessionExpirationTimer?.Change(
+                        System.Threading.Timeout.Infinite,
+                        System.Threading.Timeout.Infinite);
                     session ??= new Session();
+                    ScheduleSessionExpirationLocked();
                 }
             }
             catch (Exception exception)
@@ -63,8 +69,12 @@ namespace ShareX.ScreenCaptureLib
             {
                 lock (SessionSync)
                 {
+                    sessionExpirationTimer?.Change(
+                        System.Threading.Timeout.Infinite,
+                        System.Threading.Timeout.Infinite);
                     session ??= new Session();
                     result = session.Convert(source, masteringMaximumNits, layout);
+                    ScheduleSessionExpirationLocked();
                     return true;
                 }
             }
@@ -75,6 +85,8 @@ namespace ShareX.ScreenCaptureLib
                 {
                     session?.Dispose();
                     session = null;
+                    sessionExpirationTimer?.Dispose();
+                    sessionExpirationTimer = null;
                 }
 
                 return false;
@@ -87,7 +99,21 @@ namespace ShareX.ScreenCaptureLib
             {
                 session?.Dispose();
                 session = null;
+                sessionExpirationTimer?.Dispose();
+                sessionExpirationTimer = null;
             }
+        }
+
+        private static void ScheduleSessionExpirationLocked()
+        {
+            sessionExpirationTimer ??= new System.Threading.Timer(
+                _ => Shutdown(),
+                null,
+                System.Threading.Timeout.Infinite,
+                System.Threading.Timeout.Infinite);
+            sessionExpirationTimer.Change(
+                SessionIdleMilliseconds,
+                System.Threading.Timeout.Infinite);
         }
 
         private sealed class Session : IDisposable

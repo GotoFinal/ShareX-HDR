@@ -487,7 +487,6 @@ namespace ShareX.ScreenCaptureLib
         public static void Prewarm()
         {
             GpuHdrToSdrToneMapper.PrewarmShaders();
-            GpuHdrPqPixelConverter.Prewarm();
             GetNormalCaptureWorker().Prewarm();
         }
 
@@ -1151,78 +1150,94 @@ namespace ShareX.ScreenCaptureLib
                 float sdrWhiteNits,
                 float maxLuminanceNits)
             {
-                using ID3D11Texture2D sourceTexture = GetTexture(frame.Surface);
-                Texture2DDescription sourceDescription = sourceTexture.Description;
-
-                if (sourceDescription.Format != Format.R16G16B16A16_Float)
+                WinRtDirect3DSurface surface = frame.Surface;
+                try
                 {
-                    throw new InvalidOperationException($"Windows Graphics Capture returned the unexpected format {sourceDescription.Format}.");
-                }
+                    using ID3D11Texture2D sourceTexture = GetTexture(surface);
+                    Texture2DDescription sourceDescription = sourceTexture.Description;
 
-                int width = Math.Min(frame.ContentSize.Width, (int)sourceDescription.Width);
-                int height = Math.Min(frame.ContentSize.Height, (int)sourceDescription.Height);
-                if (settings.ProcessingBackend == HdrProcessingBackend.Gpu)
-                {
-                    Stopwatch gpuTimer = Stopwatch.StartNew();
+                    if (sourceDescription.Format != Format.R16G16B16A16_Float)
+                    {
+                        throw new InvalidOperationException($"Windows Graphics Capture returned the unexpected format {sourceDescription.Format}.");
+                    }
+
+                    int width = Math.Min(frame.ContentSize.Width, (int)sourceDescription.Width);
+                    int height = Math.Min(frame.ContentSize.Height, (int)sourceDescription.Height);
+                    if (settings.ProcessingBackend == HdrProcessingBackend.Gpu)
+                    {
+                        Stopwatch gpuTimer = Stopwatch.StartNew();
+
+                        try
+                        {
+                            Bitmap gpuBitmap = GpuHdrToSdrToneMapper.ToneMap(
+                                device,
+                                context,
+                                sourceTexture,
+                                width,
+                                height,
+                                settings,
+                                sdrWhiteNits,
+                                maxLuminanceNits);
+                            LogToneMap("GPU", width, height, maxLuminanceNits, gpuTimer.Elapsed);
+                            return gpuBitmap;
+                        }
+                        catch (Exception e)
+                        {
+                            Log(
+                                $"fallback=CPU reason={e.GetType().Name} hresult=0x{e.HResult:X8} gpuMs={gpuTimer.Elapsed.TotalMilliseconds:F1}");
+                            DebugHelper.WriteException(e, "GPU HDR tone mapping failed. Falling back to CPU tone mapping.");
+                        }
+                    }
+
+                    Texture2DDescription stagingDescription = new Texture2DDescription
+                    {
+                        Width = sourceDescription.Width,
+                        Height = sourceDescription.Height,
+                        MipLevels = 1,
+                        ArraySize = 1,
+                        Format = sourceDescription.Format,
+                        SampleDescription = new SampleDescription(1, 0),
+                        Usage = ResourceUsage.Staging,
+                        BindFlags = BindFlags.None,
+                        CPUAccessFlags = CpuAccessFlags.Read,
+                        MiscFlags = ResourceOptionFlags.None
+                    };
 
                     try
                     {
-                        Bitmap gpuBitmap = GpuHdrToSdrToneMapper.ToneMap(
-                            device,
-                            context,
-                            sourceTexture,
-                            width,
-                            height,
-                            settings,
-                            sdrWhiteNits,
-                            maxLuminanceNits);
-                        LogToneMap("GPU", width, height, maxLuminanceNits, gpuTimer.Elapsed);
-                        return gpuBitmap;
+                        using ID3D11Texture2D stagingTexture = device.CreateTexture2D(stagingDescription);
+                        Stopwatch cpuTimer = Stopwatch.StartNew();
+                        context.CopyResource(stagingTexture, sourceTexture);
+
+                        MappedSubresource mapped = context.Map(stagingTexture, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+
+                        try
+                        {
+                            Bitmap cpuBitmap = HdrToSdrToneMapper.ToneMapRgba16Float(
+                                mapped.DataPointer,
+                                (int)mapped.RowPitch,
+                                width,
+                                height,
+                                settings,
+                                sdrWhiteNits,
+                                maxLuminanceNits);
+                            LogToneMap("CPU", width, height, maxLuminanceNits, cpuTimer.Elapsed);
+                            return cpuBitmap;
+                        }
+                        finally
+                        {
+                            context.Unmap(stagingTexture, 0);
+                        }
                     }
-                    catch (Exception e)
+                    finally
                     {
-                        Log(
-                            $"fallback=CPU reason={e.GetType().Name} hresult=0x{e.HResult:X8} gpuMs={gpuTimer.Elapsed.TotalMilliseconds:F1}");
-                        DebugHelper.WriteException(e, "GPU HDR tone mapping failed. Falling back to CPU tone mapping.");
+                        context.ClearState();
+                        context.Flush();
                     }
-                }
-
-                Texture2DDescription stagingDescription = new Texture2DDescription
-                {
-                    Width = sourceDescription.Width,
-                    Height = sourceDescription.Height,
-                    MipLevels = 1,
-                    ArraySize = 1,
-                    Format = sourceDescription.Format,
-                    SampleDescription = new SampleDescription(1, 0),
-                    Usage = ResourceUsage.Staging,
-                    BindFlags = BindFlags.None,
-                    CPUAccessFlags = CpuAccessFlags.Read,
-                    MiscFlags = ResourceOptionFlags.None
-                };
-
-                using ID3D11Texture2D stagingTexture = device.CreateTexture2D(stagingDescription);
-                Stopwatch cpuTimer = Stopwatch.StartNew();
-                context.CopyResource(stagingTexture, sourceTexture);
-
-                MappedSubresource mapped = context.Map(stagingTexture, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
-
-                try
-                {
-                    Bitmap cpuBitmap = HdrToSdrToneMapper.ToneMapRgba16Float(
-                        mapped.DataPointer,
-                        (int)mapped.RowPitch,
-                        width,
-                        height,
-                        settings,
-                        sdrWhiteNits,
-                        maxLuminanceNits);
-                    LogToneMap("CPU", width, height, maxLuminanceNits, cpuTimer.Elapsed);
-                    return cpuBitmap;
                 }
                 finally
                 {
-                    context.Unmap(stagingTexture, 0);
+                    DisposeWinRtObject(surface);
                 }
             }
 
@@ -1234,122 +1249,138 @@ namespace ShareX.ScreenCaptureLib
                 Rectangle destinationRectangle = default,
                 float rgbScale = 1f)
             {
-                using ID3D11Texture2D sourceTexture = GetTexture(frame.Surface);
-                Texture2DDescription sourceDescription = sourceTexture.Description;
-
-                if (sourceDescription.Format != Format.R16G16B16A16_Float)
-                {
-                    throw new InvalidOperationException();
-                }
-
-                int frameWidth = Math.Min(frame.ContentSize.Width, (int)sourceDescription.Width);
-                int frameHeight = Math.Min(frame.ContentSize.Height, (int)sourceDescription.Height);
-                float sourceScaleX = frameWidth / (float)monitorBounds.Width;
-                float sourceScaleY = frameHeight / (float)monitorBounds.Height;
-                int sourceLeft = Math.Clamp(
-                    (int)MathF.Floor((intersection.Left - monitorBounds.Left) * sourceScaleX),
-                    0,
-                    frameWidth - 1);
-                int sourceTop = Math.Clamp(
-                    (int)MathF.Floor((intersection.Top - monitorBounds.Top) * sourceScaleY),
-                    0,
-                    frameHeight - 1);
-                int sourceRight = Math.Clamp(
-                    (int)MathF.Ceiling((intersection.Right - monitorBounds.Left) * sourceScaleX),
-                    sourceLeft + 1,
-                    frameWidth);
-                int sourceBottom = Math.Clamp(
-                    (int)MathF.Ceiling((intersection.Bottom - monitorBounds.Top) * sourceScaleY),
-                    sourceTop + 1,
-                    frameHeight);
-                int width = sourceRight - sourceLeft;
-                int height = sourceBottom - sourceTop;
-                Texture2DDescription stagingDescription = new Texture2DDescription
-                {
-                    Width = (uint)width,
-                    Height = (uint)height,
-                    MipLevels = 1,
-                    ArraySize = 1,
-                    Format = sourceDescription.Format,
-                    SampleDescription = new SampleDescription(1, 0),
-                    Usage = ResourceUsage.Staging,
-                    BindFlags = BindFlags.None,
-                    CPUAccessFlags = CpuAccessFlags.Read,
-                    MiscFlags = ResourceOptionFlags.None
-                };
-
-                using ID3D11Texture2D stagingTexture = device.CreateTexture2D(stagingDescription);
-                Stopwatch gpuReadbackTimer = Stopwatch.StartNew();
-                context.CopySubresourceRegion(
-                    stagingTexture,
-                    0,
-                    0,
-                    0,
-                    0,
-                    sourceTexture,
-                    0,
-                    new D3DBox(sourceLeft, sourceTop, 0, sourceRight, sourceBottom, 1));
-                MappedSubresource mapped = context.Map(
-                    stagingTexture,
-                    0,
-                    MapMode.Read,
-                    Vortice.Direct3D11.MapFlags.None);
-                gpuReadbackTimer.Stop();
-
+                WinRtDirect3DSurface surface = frame.Surface;
                 try
                 {
-                    Stopwatch cpuCopyTimer = Stopwatch.StartNew();
-                    bool copiedIntoDestination = destination != null;
-                    bool scaledIntoDestination = copiedIntoDestination &&
-                        (destinationRectangle.Width != width ||
-                            destinationRectangle.Height != height);
-                    HdrRgba16FloatBuffer result;
+                    using ID3D11Texture2D sourceTexture = GetTexture(surface);
+                    Texture2DDescription sourceDescription = sourceTexture.Description;
 
-                    if (copiedIntoDestination)
+                    if (sourceDescription.Format != Format.R16G16B16A16_Float)
                     {
-                        if (scaledIntoDestination)
-                        {
-                            destination.CopyScaledFrom(
-                                mapped.DataPointer,
-                                (int)mapped.RowPitch,
-                                width,
-                                height,
-                                destinationRectangle,
-                                rgbScale);
-                        }
-                        else
-                        {
-                            destination.CopyFrom(
-                                mapped.DataPointer,
-                                (int)mapped.RowPitch,
-                                width,
-                                height,
-                                destinationRectangle.Location,
-                                rgbScale);
-                        }
-
-                        result = null;
-                    }
-                    else
-                    {
-                        result = new HdrRgba16FloatBuffer(width, height);
-                        result.CopyFrom(
-                            mapped.DataPointer,
-                            (int)mapped.RowPitch,
-                            width,
-                            height,
-                            Point.Empty,
-                            rgbScale);
+                        throw new InvalidOperationException();
                     }
 
-                    cpuCopyTimer.Stop();
-                    Log(
-                        $"hdr-readback frame={frameWidth}x{frameHeight} crop={sourceLeft},{sourceTop},{width}x{height} destination={(copiedIntoDestination ? scaledIntoDestination ? "scaled" : "direct" : "owned")} rgbScale={rgbScale:F3} gpuWaitMs={gpuReadbackTimer.Elapsed.TotalMilliseconds:F1} cpuCopyMs={cpuCopyTimer.Elapsed.TotalMilliseconds:F1}");
-                    return result;
+                    int frameWidth = Math.Min(frame.ContentSize.Width, (int)sourceDescription.Width);
+                    int frameHeight = Math.Min(frame.ContentSize.Height, (int)sourceDescription.Height);
+                    float sourceScaleX = frameWidth / (float)monitorBounds.Width;
+                    float sourceScaleY = frameHeight / (float)monitorBounds.Height;
+                    int sourceLeft = Math.Clamp(
+                        (int)MathF.Floor((intersection.Left - monitorBounds.Left) * sourceScaleX),
+                        0,
+                        frameWidth - 1);
+                    int sourceTop = Math.Clamp(
+                        (int)MathF.Floor((intersection.Top - monitorBounds.Top) * sourceScaleY),
+                        0,
+                        frameHeight - 1);
+                    int sourceRight = Math.Clamp(
+                        (int)MathF.Ceiling((intersection.Right - monitorBounds.Left) * sourceScaleX),
+                        sourceLeft + 1,
+                        frameWidth);
+                    int sourceBottom = Math.Clamp(
+                        (int)MathF.Ceiling((intersection.Bottom - monitorBounds.Top) * sourceScaleY),
+                        sourceTop + 1,
+                        frameHeight);
+                    int width = sourceRight - sourceLeft;
+                    int height = sourceBottom - sourceTop;
+                    Texture2DDescription stagingDescription = new Texture2DDescription
+                    {
+                        Width = (uint)width,
+                        Height = (uint)height,
+                        MipLevels = 1,
+                        ArraySize = 1,
+                        Format = sourceDescription.Format,
+                        SampleDescription = new SampleDescription(1, 0),
+                        Usage = ResourceUsage.Staging,
+                        BindFlags = BindFlags.None,
+                        CPUAccessFlags = CpuAccessFlags.Read,
+                        MiscFlags = ResourceOptionFlags.None
+                    };
+
+                    try
+                    {
+                        using ID3D11Texture2D stagingTexture = device.CreateTexture2D(stagingDescription);
+                        Stopwatch gpuReadbackTimer = Stopwatch.StartNew();
+                        context.CopySubresourceRegion(
+                            stagingTexture,
+                            0,
+                            0,
+                            0,
+                            0,
+                            sourceTexture,
+                            0,
+                            new D3DBox(sourceLeft, sourceTop, 0, sourceRight, sourceBottom, 1));
+                        MappedSubresource mapped = context.Map(
+                            stagingTexture,
+                            0,
+                            MapMode.Read,
+                            Vortice.Direct3D11.MapFlags.None);
+                        gpuReadbackTimer.Stop();
+
+                        try
+                        {
+                            Stopwatch cpuCopyTimer = Stopwatch.StartNew();
+                            bool copiedIntoDestination = destination != null;
+                            bool scaledIntoDestination = copiedIntoDestination &&
+                                (destinationRectangle.Width != width ||
+                                    destinationRectangle.Height != height);
+                            HdrRgba16FloatBuffer result;
+
+                            if (copiedIntoDestination)
+                            {
+                                if (scaledIntoDestination)
+                                {
+                                    destination.CopyScaledFrom(
+                                        mapped.DataPointer,
+                                        (int)mapped.RowPitch,
+                                        width,
+                                        height,
+                                        destinationRectangle,
+                                        rgbScale);
+                                }
+                                else
+                                {
+                                    destination.CopyFrom(
+                                        mapped.DataPointer,
+                                        (int)mapped.RowPitch,
+                                        width,
+                                        height,
+                                        destinationRectangle.Location,
+                                        rgbScale);
+                                }
+
+                                result = null;
+                            }
+                            else
+                            {
+                                result = new HdrRgba16FloatBuffer(width, height);
+                                result.CopyFrom(
+                                    mapped.DataPointer,
+                                    (int)mapped.RowPitch,
+                                    width,
+                                    height,
+                                    Point.Empty,
+                                    rgbScale);
+                            }
+
+                            cpuCopyTimer.Stop();
+                            Log(
+                                $"hdr-readback frame={frameWidth}x{frameHeight} crop={sourceLeft},{sourceTop},{width}x{height} destination={(copiedIntoDestination ? scaledIntoDestination ? "scaled" : "direct" : "owned")} rgbScale={rgbScale:F3} gpuWaitMs={gpuReadbackTimer.Elapsed.TotalMilliseconds:F1} cpuCopyMs={cpuCopyTimer.Elapsed.TotalMilliseconds:F1}");
+                            return result;
+                        }
+                        finally
+                        {
+                            context.Unmap(stagingTexture, 0);
+                        }
+                    }
+                    finally
+                    {
+                        context.ClearState();
+                        context.Flush();
+                    }
                 }
                 finally
                 {
-                    context.Unmap(stagingTexture, 0);
+                    DisposeWinRtObject(surface);
                 }
             }
 
@@ -1424,15 +1455,22 @@ namespace ShareX.ScreenCaptureLib
                 {
                     ObjectDisposedException.ThrowIf(session == null, this);
                     Stopwatch acquisitionTimer = Stopwatch.StartNew();
-                    using Direct3D11CaptureFrame frame = WaitForFrame(
+                    Direct3D11CaptureFrame frame = WaitForFrame(
                         framePool,
                         lastFrameTime,
                         allowStaleFrameFallback);
-                    lastFrameTime = frame.SystemRelativeTime;
-                    acquisitionTimer.Stop();
-                    Log(
-                        $"frame size={frame.ContentSize.Width}x{frame.ContentSize.Height} acquisitionMs={acquisitionTimer.Elapsed.TotalMilliseconds:F1}");
-                    return owner.CopyAndToneMap(frame, settings, sdrWhiteNits, maxLuminanceNits);
+                    try
+                    {
+                        lastFrameTime = frame.SystemRelativeTime;
+                        acquisitionTimer.Stop();
+                        Log(
+                            $"frame size={frame.ContentSize.Width}x{frame.ContentSize.Height} acquisitionMs={acquisitionTimer.Elapsed.TotalMilliseconds:F1}");
+                        return owner.CopyAndToneMap(frame, settings, sdrWhiteNits, maxLuminanceNits);
+                    }
+                    finally
+                    {
+                        DisposeWinRtObject(frame);
+                    }
                 }
 
                 public HdrRgba16FloatBuffer CaptureHdr(
@@ -1441,15 +1479,22 @@ namespace ShareX.ScreenCaptureLib
                 {
                     ObjectDisposedException.ThrowIf(session == null, this);
                     Stopwatch acquisitionTimer = Stopwatch.StartNew();
-                    using Direct3D11CaptureFrame frame = WaitForFrame(
+                    Direct3D11CaptureFrame frame = WaitForFrame(
                         framePool,
                         lastFrameTime,
                         allowStaleFrameFallback);
-                    lastFrameTime = frame.SystemRelativeTime;
-                    acquisitionTimer.Stop();
-                    Log(
-                        $"hdr-frame size={frame.ContentSize.Width}x{frame.ContentSize.Height} acquisitionMs={acquisitionTimer.Elapsed.TotalMilliseconds:F1}");
-                    return owner.CopyToHdrBuffer(frame, monitorBounds, intersection);
+                    try
+                    {
+                        lastFrameTime = frame.SystemRelativeTime;
+                        acquisitionTimer.Stop();
+                        Log(
+                            $"hdr-frame size={frame.ContentSize.Width}x{frame.ContentSize.Height} acquisitionMs={acquisitionTimer.Elapsed.TotalMilliseconds:F1}");
+                        return owner.CopyToHdrBuffer(frame, monitorBounds, intersection);
+                    }
+                    finally
+                    {
+                        DisposeWinRtObject(frame);
+                    }
                 }
 
                 public void CaptureHdrInto(
@@ -1462,36 +1507,43 @@ namespace ShareX.ScreenCaptureLib
                     ArgumentNullException.ThrowIfNull(destination);
                     ObjectDisposedException.ThrowIf(session == null, this);
                     Stopwatch acquisitionTimer = Stopwatch.StartNew();
-                    using Direct3D11CaptureFrame frame = WaitForFrame(
+                    Direct3D11CaptureFrame frame = WaitForFrame(
                         framePool,
                         lastFrameTime,
                         allowStaleFrameFallback);
-                    lastFrameTime = frame.SystemRelativeTime;
-                    acquisitionTimer.Stop();
-                    Log(
-                        $"hdr-frame size={frame.ContentSize.Width}x{frame.ContentSize.Height} acquisitionMs={acquisitionTimer.Elapsed.TotalMilliseconds:F1}");
-                    using HdrRgba16FloatBuffer scaledSource = owner.CopyToHdrBuffer(
-                        frame,
-                        monitorBounds,
-                        intersection,
-                        destination,
-                        destinationRectangle,
-                        rgbScale);
-
-                    if (scaledSource != null)
+                    try
                     {
-                        destination.CopyScaledRegionFrom(
-                            scaledSource,
-                            new Rectangle(Point.Empty, new Size(scaledSource.Width, scaledSource.Height)),
-                            destinationRectangle);
+                        lastFrameTime = frame.SystemRelativeTime;
+                        acquisitionTimer.Stop();
+                        Log(
+                            $"hdr-frame size={frame.ContentSize.Width}x{frame.ContentSize.Height} acquisitionMs={acquisitionTimer.Elapsed.TotalMilliseconds:F1}");
+                        using HdrRgba16FloatBuffer scaledSource = owner.CopyToHdrBuffer(
+                            frame,
+                            monitorBounds,
+                            intersection,
+                            destination,
+                            destinationRectangle,
+                            rgbScale);
+
+                        if (scaledSource != null)
+                        {
+                            destination.CopyScaledRegionFrom(
+                                scaledSource,
+                                new Rectangle(Point.Empty, new Size(scaledSource.Width, scaledSource.Height)),
+                                destinationRectangle);
+                        }
+                    }
+                    finally
+                    {
+                        DisposeWinRtObject(frame);
                     }
                 }
 
                 public void Dispose()
                 {
-                    session?.Dispose();
+                    DisposeWinRtObject(session);
                     session = null;
-                    framePool?.Dispose();
+                    DisposeWinRtObject(framePool);
                     framePool = null;
                     DisposeWinRtObject(item);
                     item = null;
@@ -1500,6 +1552,18 @@ namespace ShareX.ScreenCaptureLib
 
             public void Dispose()
             {
+                if (context != null)
+                {
+                    try
+                    {
+                        context.ClearState();
+                        context.Flush();
+                    }
+                    catch
+                    {
+                    }
+                }
+
                 DisposeWinRtObject(winRtDevice);
 
                 context?.Dispose();
@@ -1678,13 +1742,31 @@ namespace ShareX.ScreenCaptureLib
 
         private static void DisposeWinRtObject(object value)
         {
+            if (value == null)
+            {
+                return;
+            }
+
+            if (value is IDisposable disposable)
+            {
+                try
+                {
+                    disposable.Dispose();
+                }
+                catch
+                {
+                }
+            }
+
             if (value is WinRT.IWinRTObject winRtObject)
             {
-                winRtObject.NativeObject.Dispose();
-            }
-            else if (value is IDisposable disposable)
-            {
-                disposable.Dispose();
+                try
+                {
+                    winRtObject.NativeObject?.Dispose();
+                }
+                catch
+                {
+                }
             }
         }
 

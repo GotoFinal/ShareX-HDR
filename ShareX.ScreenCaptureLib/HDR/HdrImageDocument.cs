@@ -14,6 +14,7 @@
 
 using ShareX.HelpersLib;
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -21,6 +22,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using System.Threading.Tasks;
@@ -35,7 +37,7 @@ namespace ShareX.ScreenCaptureLib
         public const int BytesPerPixel = 8;
         public const float ReferenceWhiteNits = 80f;
 
-        private byte[] pixels;
+        private UnmanagedByteBuffer pixels;
 
         public int Width { get; }
         public int Height { get; }
@@ -47,7 +49,7 @@ namespace ShareX.ScreenCaptureLib
             get
             {
                 ObjectDisposedException.ThrowIf(pixels == null, this);
-                return pixels;
+                return pixels.Memory;
             }
         }
 
@@ -65,7 +67,7 @@ namespace ShareX.ScreenCaptureLib
 
             Width = width;
             Height = height;
-            pixels = new byte[checked(RowBytes * height)];
+            pixels = new UnmanagedByteBuffer(checked(RowBytes * height));
         }
 
         public static HdrRgba16FloatBuffer CopyFrom(
@@ -79,11 +81,12 @@ namespace ShareX.ScreenCaptureLib
             ValidateSource(source.Length, sourceRowBytes, activeRowBytes, height);
 
             var result = new HdrRgba16FloatBuffer(width, height);
+            Span<byte> destination = result.pixels.GetSpan();
 
             for (int y = 0; y < height; y++)
             {
                 source.Slice(y * sourceRowBytes, activeRowBytes)
-                    .CopyTo(result.pixels.AsSpan(y * result.RowBytes, activeRowBytes));
+                    .CopyTo(destination.Slice(y * result.RowBytes, activeRowBytes));
             }
 
             result.SanitizeNonFinite();
@@ -138,7 +141,7 @@ namespace ShareX.ScreenCaptureLib
                 new Size(width, height));
             ValidateRectangle(destinationRectangle, Width, Height, nameof(destinationLocation));
 
-            fixed (byte* destinationBase = pixels)
+            fixed (byte* destinationBase = pixels.GetSpan())
             {
                 if (height >= 64)
                 {
@@ -208,7 +211,7 @@ namespace ShareX.ScreenCaptureLib
             }
 
             nint sourceAddress = (nint)source;
-            fixed (byte* destinationBase = pixels)
+            fixed (byte* destinationBase = pixels.GetSpan())
             {
                 nint destinationAddress = (nint)destinationBase;
                 Parallel.For(0, destinationRectangle.Height, destinationY =>
@@ -292,7 +295,7 @@ namespace ShareX.ScreenCaptureLib
 
             nint sourceAddress = (nint)source;
             nint lookupAddress = (nint)decoded;
-            fixed (byte* destinationBase = pixels)
+            fixed (byte* destinationBase = pixels.GetSpan())
             {
                 nint destinationAddress = (nint)destinationBase;
                 void CopyRow(int y)
@@ -333,21 +336,21 @@ namespace ShareX.ScreenCaptureLib
             ObjectDisposedException.ThrowIf(pixels == null, this);
             ArgumentOutOfRangeException.ThrowIfNegative(y);
             ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(y, Height);
-            return pixels.AsSpan(y * RowBytes, Width * BytesPerPixel);
+            return pixels.GetSpan().Slice(y * RowBytes, Width * BytesPerPixel);
         }
 
         public HdrRgba16FloatBuffer Clone()
         {
             ObjectDisposedException.ThrowIf(pixels == null, this);
             var clone = new HdrRgba16FloatBuffer(Width, Height, RowBytes);
-            pixels.CopyTo(clone.pixels, 0);
+            pixels.GetSpan().CopyTo(clone.pixels.GetSpan());
             return clone;
         }
 
         internal Span<byte> GetWritablePixelSpan()
         {
             ObjectDisposedException.ThrowIf(pixels == null, this);
-            return pixels;
+            return pixels.GetSpan();
         }
 
         internal Span<byte> GetWritableRowSpan(int y)
@@ -355,7 +358,7 @@ namespace ShareX.ScreenCaptureLib
             ObjectDisposedException.ThrowIf(pixels == null, this);
             ArgumentOutOfRangeException.ThrowIfNegative(y);
             ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(y, Height);
-            return pixels.AsSpan(y * RowBytes, Width * BytesPerPixel);
+            return pixels.GetSpan().Slice(y * RowBytes, Width * BytesPerPixel);
         }
 
         internal void CopyScaledRegionFrom(
@@ -368,6 +371,7 @@ namespace ShareX.ScreenCaptureLib
 
             ValidateRectangle(sourceRectangle, source.Width, source.Height, nameof(sourceRectangle));
             ValidateRectangle(destinationRectangle, Width, Height, nameof(destinationRectangle));
+            Span<byte> destinationPixels = pixels.GetSpan();
 
             if (sourceRectangle.Size == destinationRectangle.Size)
             {
@@ -377,7 +381,7 @@ namespace ShareX.ScreenCaptureLib
                 {
                     source.GetRowSpan(sourceRectangle.Y + y)
                         .Slice(sourceRectangle.X * BytesPerPixel, copyBytes)
-                        .CopyTo(pixels.AsSpan(
+                        .CopyTo(destinationPixels.Slice(
                             (destinationRectangle.Y + y) * RowBytes + destinationRectangle.X * BytesPerPixel,
                             copyBytes));
                 }
@@ -390,7 +394,7 @@ namespace ShareX.ScreenCaptureLib
                 int sourceY = sourceRectangle.Y +
                     (int)((long)y * sourceRectangle.Height / destinationRectangle.Height);
                 ReadOnlySpan<byte> sourceRow = source.GetRowSpan(sourceY);
-                Span<byte> destinationRow = pixels.AsSpan(
+                Span<byte> destinationRow = destinationPixels.Slice(
                     (destinationRectangle.Y + y) * RowBytes,
                     Width * BytesPerPixel);
 
@@ -408,7 +412,7 @@ namespace ShareX.ScreenCaptureLib
 
         private unsafe void SanitizeNonFinite()
         {
-            fixed (byte* pixelBase = pixels)
+            fixed (byte* pixelBase = pixels.GetSpan())
             {
                 int valuesPerRow = checked(Width * 4);
                 for (int y = 0; y < Height; y++)
@@ -636,7 +640,100 @@ namespace ShareX.ScreenCaptureLib
 
         public void Dispose()
         {
-            pixels = null;
+            UnmanagedByteBuffer buffer = System.Threading.Interlocked.Exchange(ref pixels, null);
+            if (buffer != null)
+            {
+                ((IDisposable)buffer).Dispose();
+            }
+        }
+
+        private sealed unsafe class UnmanagedByteBuffer : MemoryManager<byte>
+        {
+            private readonly NativeBufferHandle handle;
+            private readonly int length;
+
+            public UnmanagedByteBuffer(int length)
+            {
+                this.length = length;
+                handle = NativeBufferHandle.Allocate(length);
+            }
+
+            public override Span<byte> GetSpan()
+            {
+                ObjectDisposedException.ThrowIf(handle.IsClosed, this);
+                return new Span<byte>((void*)handle.DangerousGetHandle(), length);
+            }
+
+            public override MemoryHandle Pin(int elementIndex = 0)
+            {
+                ObjectDisposedException.ThrowIf(handle.IsClosed, this);
+                if ((uint)elementIndex > (uint)length)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(elementIndex));
+                }
+
+                return new MemoryHandle((byte*)handle.DangerousGetHandle() + elementIndex);
+            }
+
+            public override void Unpin()
+            {
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                handle.Dispose();
+            }
+
+            private sealed class NativeBufferHandle : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
+            {
+                private const int VirtualAllocThresholdBytes = 1024 * 1024;
+                private const uint MemCommit = 0x1000;
+                private const uint MemReserve = 0x2000;
+                private const uint MemRelease = 0x8000;
+                private const uint PageReadWrite = 0x04;
+
+                private readonly bool useVirtualAlloc;
+
+                private NativeBufferHandle(IntPtr pointer, bool useVirtualAlloc) : base(ownsHandle: true)
+                {
+                    this.useVirtualAlloc = useVirtualAlloc;
+                    SetHandle(pointer);
+                }
+
+                public static NativeBufferHandle Allocate(int length)
+                {
+                    if (length >= VirtualAllocThresholdBytes && OperatingSystem.IsWindows())
+                    {
+                        IntPtr ptr = VirtualAlloc(IntPtr.Zero, (nuint)length, MemCommit | MemReserve, PageReadWrite);
+                        if (ptr == IntPtr.Zero)
+                        {
+                            throw new OutOfMemoryException($"VirtualAlloc failed for {length} bytes.");
+                        }
+
+                        return new NativeBufferHandle(ptr, useVirtualAlloc: true);
+                    }
+
+                    return new NativeBufferHandle((IntPtr)NativeMemory.AllocZeroed((nuint)length), useVirtualAlloc: false);
+                }
+
+                protected override bool ReleaseHandle()
+                {
+                    if (useVirtualAlloc)
+                    {
+                        return VirtualFree(handle, 0, MemRelease);
+                    }
+
+                    NativeMemory.Free((void*)handle);
+                    return true;
+                }
+
+                [DllImport("kernel32.dll", SetLastError = true)]
+                private static extern IntPtr VirtualAlloc(IntPtr lpAddress, nuint dwSize, uint flAllocationType, uint flProtect);
+
+                [DllImport("kernel32.dll", SetLastError = true)]
+                [return: MarshalAs(UnmanagedType.Bool)]
+                private static extern bool VirtualFree(IntPtr lpAddress, nuint dwSize, uint dwFreeType);
+            }
         }
     }
 
@@ -2824,28 +2921,53 @@ namespace ShareX.ScreenCaptureLib
         {
             ArgumentNullException.ThrowIfNull(settings);
             HdrRgba16FloatBuffer pixels = MasterPixels;
+            bool singleFullCanvasSegment = sourceSegments.Count == 1 &&
+                sourceSegments[0].DestinationRectangle == new Rectangle(0, 0, pixels.Width, pixels.Height);
+
+            GpuHdrToSdrToneMapper.Session gpuSession = null;
+            GpuHdrToSdrToneMapper.SessionLease gpuSessionLease = null;
+
+            if (settings.ProcessingBackend == HdrProcessingBackend.Gpu)
+            {
+                try
+                {
+                    gpuSessionLease = GpuHdrToSdrToneMapper.AcquireSharedSession();
+                    gpuSession = gpuSessionLease.Session;
+                }
+                catch (Exception exception)
+                {
+                    DebugHelper.WriteException(
+                        exception,
+                        "GPU HDR preview initialization failed. Falling back to CPU tone mapping.");
+                }
+            }
+
+            if (singleFullCanvasSegment)
+            {
+                try
+                {
+                    fixed (byte* sourceBase = pixels.GetWritablePixelSpan())
+                    {
+                        return RenderSdrSegment(
+                            graphics: null,
+                            sourceBase,
+                            pixels,
+                            settings,
+                            segmentIndex: 0,
+                            sourceSegments[0],
+                            ref gpuSession);
+                    }
+                }
+                finally
+                {
+                    gpuSessionLease?.Dispose();
+                }
+            }
+
             Bitmap preview = new Bitmap(pixels.Width, pixels.Height, PixelFormat.Format32bppArgb);
 
             try
             {
-                GpuHdrToSdrToneMapper.Session gpuSession = null;
-                GpuHdrToSdrToneMapper.SessionLease gpuSessionLease = null;
-
-                if (settings.ProcessingBackend == HdrProcessingBackend.Gpu)
-                {
-                    try
-                    {
-                        gpuSessionLease = GpuHdrToSdrToneMapper.AcquireSharedSession();
-                        gpuSession = gpuSessionLease.Session;
-                    }
-                    catch (Exception exception)
-                    {
-                        DebugHelper.WriteException(
-                            exception,
-                            "GPU HDR preview initialization failed. Falling back to CPU tone mapping.");
-                    }
-                }
-
                 try
                 {
                     using (Graphics graphics = Graphics.FromImage(preview))
@@ -2893,7 +3015,7 @@ namespace ShareX.ScreenCaptureLib
             }
         }
 
-        private unsafe void RenderSdrSegment(
+        private unsafe Bitmap RenderSdrSegment(
             Graphics graphics,
             byte* sourceBase,
             HdrRgba16FloatBuffer pixels,
@@ -3031,9 +3153,14 @@ namespace ShareX.ScreenCaptureLib
             toneMapTimer.Stop();
 
             Stopwatch gdiCompositionTimer = Stopwatch.StartNew();
-            using (segmentPreview)
+            if (graphics != null)
             {
-                graphics.DrawImageUnscaled(segmentPreview, rectangle.Location);
+                using (segmentPreview)
+                {
+                    graphics.DrawImageUnscaled(segmentPreview, rectangle.Location);
+                }
+
+                segmentPreview = null;
             }
             gdiCompositionTimer.Stop();
 
@@ -3044,6 +3171,8 @@ namespace ShareX.ScreenCaptureLib
                 $"toneMapMs={toneMapTimer.Elapsed.TotalMilliseconds:F1} " +
                 $"gdiCompositionMs={gdiCompositionTimer.Elapsed.TotalMilliseconds:F1} " +
                 $"elapsedMs={segmentTimer.Elapsed.TotalMilliseconds:F1}");
+
+            return segmentPreview;
         }
 
         private HdrToSdrToneMapper.ToneMapInputAnalysis GetOrCreatePreviewAnalysis(

@@ -134,11 +134,19 @@ namespace ShareX.ScreenCaptureLib
                     {
                         using ID3D11Device device = CreateDevice(adapter, out ID3D11DeviceContext context);
                         using (context)
-                        using (ID3D11Texture2D source = device.OpenSharedResource<ID3D11Texture2D>(
-                            new IntPtr(publication.SharedTextureHandle)))
                         {
-                            return CopyToOwnedBuffer(
-                                device, context, source, info, rgb10A2ColorSpace, alphaMode);
+                            try
+                            {
+                                using ID3D11Texture2D source = device.OpenSharedResource<ID3D11Texture2D>(
+                                    new IntPtr(publication.SharedTextureHandle));
+                                return CopyToOwnedBuffer(
+                                    device, context, source, info, rgb10A2ColorSpace, alphaMode);
+                            }
+                            finally
+                            {
+                                context.ClearState();
+                                context.Flush();
+                            }
                         }
                     }
                     catch (Exception ex) when (ex is SharpGenException or COMException)
