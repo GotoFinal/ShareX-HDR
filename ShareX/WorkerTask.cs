@@ -1330,6 +1330,7 @@ namespace ShareX
                     if (actions.Count() > 0)
                     {
                         bool isFileModified = false;
+                        string originalFilePath = Info.FilePath;
                         string fileName = Info.FileName;
 
                         foreach (ExternalProgram fileAction in actions)
@@ -1352,8 +1353,18 @@ namespace ShareX
 
                         if (isFileModified)
                         {
-                            string extension = FileHelpers.GetFileNameExtension(Info.FilePath);
-                            Info.FileName = FileHelpers.ChangeFileNameExtension(fileName, extension);
+                            string originalNameWithoutExtension = Path.GetFileNameWithoutExtension(originalFilePath);
+                            string modifiedNameWithoutExtension = Path.GetFileNameWithoutExtension(Info.FilePath);
+
+                            if (!string.Equals(originalNameWithoutExtension, modifiedNameWithoutExtension, StringComparison.OrdinalIgnoreCase))
+                            {
+                                Info.FileName = Path.GetFileName(Info.FilePath);
+                            }
+                            else
+                            {
+                                string extension = FileHelpers.GetFileNameExtension(Info.FilePath);
+                                Info.FileName = FileHelpers.ChangeFileNameExtension(fileName, extension);
+                            }
 
                             LoadFileStream();
                         }

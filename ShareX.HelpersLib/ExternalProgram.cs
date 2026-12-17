@@ -105,6 +105,8 @@ namespace ShareX.HelpersLib
                             arguments = CodeMenuEntryActions.Parse(Args, inputPath, outputPath);
                         }
 
+                        bool readReportedOutputPath = HiddenWindow;
+
                         using (Process process = new Process())
                         {
                             ProcessStartInfo psi = new ProcessStartInfo()
@@ -112,15 +114,31 @@ namespace ShareX.HelpersLib
                                 FileName = path,
                                 Arguments = arguments,
                                 UseShellExecute = false,
-                                CreateNoWindow = HiddenWindow
+                                CreateNoWindow = HiddenWindow,
+                                RedirectStandardOutput = readReportedOutputPath
                             };
+
+                            if (readReportedOutputPath)
+                            {
+                                psi.StandardOutputEncoding = System.Text.Encoding.UTF8;
+                            }
 
                             DebugHelper.WriteLine($"Action input: \"{inputPath}\" [{FileHelpers.GetFileSizeReadable(inputPath)}]");
                             DebugHelper.WriteLine($"Action run: \"{psi.FileName}\" {psi.Arguments}");
 
                             process.StartInfo = psi;
                             process.Start();
+                            string standardOutput = readReportedOutputPath ? process.StandardOutput.ReadToEnd() : null;
                             process.WaitForExit();
+
+                            if (readReportedOutputPath)
+                            {
+                                string reportedOutputPath = TryExtractReportedOutputPath(standardOutput);
+                                if (!string.IsNullOrEmpty(reportedOutputPath) && File.Exists(reportedOutputPath))
+                                {
+                                    outputPath = System.IO.Path.GetFullPath(reportedOutputPath);
+                                }
+                            }
                         }
 
                         if (!string.IsNullOrEmpty(outputPath) && File.Exists(outputPath))
@@ -145,6 +163,37 @@ namespace ShareX.HelpersLib
             }
 
             return null;
+        }
+
+        private static string TryExtractReportedOutputPath(string standardOutput)
+        {
+            const string OutputPathPrefix = "SHAREX_OUTPUT_PATH=";
+
+            if (string.IsNullOrWhiteSpace(standardOutput))
+            {
+                return null;
+            }
+
+            string reportedPath = null;
+
+            using (StringReader reader = new StringReader(standardOutput))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    string trimmed = line.Trim();
+                    if (trimmed.StartsWith(OutputPathPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string candidate = trimmed.Substring(OutputPathPrefix.Length).Trim().Trim('"');
+                        if (!string.IsNullOrEmpty(candidate))
+                        {
+                            reportedPath = candidate;
+                        }
+                    }
+                }
+            }
+
+            return reportedPath;
         }
 
         public Task<string> RunAsync(string inputPath)
