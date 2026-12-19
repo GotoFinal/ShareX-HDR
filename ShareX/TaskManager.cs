@@ -365,8 +365,6 @@ namespace ShareX
                                 if (info.TaskSettings.GeneralSettings.ShowToastNotificationAfterTaskCompleted && !string.IsNullOrEmpty(result) &&
                                     (!info.TaskSettings.GeneralSettings.DisableNotificationsOnFullscreen || !CaptureHelpers.IsActiveWindowFullscreen()))
                                 {
-                                    task.KeepImage = true;
-
                                     NotificationFormConfig toastConfig = new NotificationFormConfig()
                                     {
                                         Duration = (int)(info.TaskSettings.GeneralSettings.ToastWindowDuration * 1000),
@@ -377,11 +375,16 @@ namespace ShareX
                                         RightClickAction = info.TaskSettings.GeneralSettings.ToastWindowRightClickAction,
                                         MiddleClickAction = info.TaskSettings.GeneralSettings.ToastWindowMiddleClickAction,
                                         FilePath = info.FilePath,
-                                        Image = task.Image,
                                         Title = "ShareX - " + Resources.TaskManager_task_UploadCompleted_ShareX___Task_completed,
                                         Text = result,
                                         URL = info.Result.ToString()
                                     };
+
+                                    if (toastConfig.IsValid && task.Image != null)
+                                    {
+                                        Bitmap resized = ImageHelpers.ResizeImageLimit(task.Image, toastConfig.Size);
+                                        toastConfig.Image = ReferenceEquals(resized, task.Image) ? task.Image.CloneSafe() : resized;
+                                    }
 
                                     NotificationForm.Show(toastConfig);
 
@@ -408,6 +411,12 @@ namespace ShareX
             }
             finally
             {
+                if (task != null)
+                {
+                    task.KeepImage = false;
+                    task.Dispose();
+                }
+
                 if (!IsBusy && Program.CLI.IsCommandExist("AutoClose"))
                 {
                     Application.Exit();
