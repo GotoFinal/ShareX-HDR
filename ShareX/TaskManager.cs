@@ -1,4 +1,4 @@
-﻿#region License Information (GPL v3)
+#region License Information (GPL v3)
 
 /*
     ShareX - A program that allows you to take screenshots and share any file type
@@ -66,10 +66,9 @@ namespace ShareX
 
                 TaskListView.AddItem(task);
 
-                TaskThumbnailPanel panel = TaskThumbnailView.AddPanel(task);
-
                 if (Program.Settings.TaskViewMode == TaskViewMode.ThumbnailView)
                 {
+                    TaskThumbnailPanel panel = TaskThumbnailView.AddPanel(task);
                     panel.UpdateThumbnail();
                 }
 

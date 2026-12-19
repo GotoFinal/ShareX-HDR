@@ -203,6 +203,41 @@ namespace ShareX
             return panel;
         }
 
+        public void EnsurePanels(IEnumerable<WorkerTask> tasks)
+        {
+            if (tasks == null)
+            {
+                return;
+            }
+
+            flpMain.SuspendLayout();
+            try
+            {
+                foreach (WorkerTask task in tasks)
+                {
+                    if (task != null && FindPanel(task) == null)
+                    {
+                        TaskThumbnailPanel panel = CreatePanel(task);
+                        panel.UpdateStatus();
+                        if (task.IsWorking && task.Info?.Progress != null)
+                        {
+                            panel.ProgressVisible = true;
+                            panel.UpdateProgress();
+                        }
+                        Panels.Add(panel);
+                        flpMain.Controls.Add(panel);
+                        flpMain.Controls.SetChildIndex(panel, 0);
+                    }
+                }
+            }
+            finally
+            {
+                flpMain.ResumeLayout();
+            }
+
+            UpdateScrollBar();
+        }
+
         public void RemovePanel(WorkerTask task)
         {
             TaskThumbnailPanel panel = FindPanel(task);
