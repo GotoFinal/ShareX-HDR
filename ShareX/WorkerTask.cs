@@ -618,6 +618,11 @@ namespace ShareX
             }
 
             if (hdrImageDocument != null &&
+                hdrOutputSettings.OutputMode != HdrOutputMode.SdrOnly &&
+                Info.TaskSettings.AfterCaptureJob.HasFlagAny(
+                    AfterCaptureTasks.SaveImageToFile,
+                    AfterCaptureTasks.SaveImageToFileWithDialog,
+                    AfterCaptureTasks.AnalyzeImage) &&
                 Info.TaskSettings.AfterCaptureJob.HasFlag(AfterCaptureTasks.PerformActions) &&
                 Info.TaskSettings.ExternalPrograms?.Any(x =>
                     x.IsActive && x.HdrPolicy == ExternalProgramHdrPolicy.SdrOnly) == true &&
