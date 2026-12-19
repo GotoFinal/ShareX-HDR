@@ -1344,6 +1344,7 @@ namespace ShareX
                                 if (Data != null)
                                 {
                                     Data.Dispose();
+                                    Data = null;
                                 }
 
                                 fileAction.DeletePendingInputFile();
@@ -1355,7 +1356,10 @@ namespace ShareX
                             string extension = FileHelpers.GetFileNameExtension(Info.FilePath);
                             Info.FileName = FileHelpers.ChangeFileNameExtension(fileName, extension);
 
-                            LoadFileStream();
+                            if (Info.IsUploadJob)
+                            {
+                                LoadFileStream();
+                            }
                         }
                     }
                 }
