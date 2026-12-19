@@ -24,6 +24,7 @@
 #endregion License Information (GPL v3)
 
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -32,6 +33,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
+using ComTypes = System.Runtime.InteropServices.ComTypes;
 
 namespace ShareX.HelpersLib
 {
@@ -106,15 +108,114 @@ namespace ShareX.HelpersLib
         {
             if (data != null)
             {
+                object clipboardData = copy ? WrapBitmapDataObject(data) : data;
+
                 lock (ClipboardLock)
                 {
-                    Clipboard.SetDataObject(data, copy, RetryTimes, RetryDelay);
+                    Clipboard.SetDataObject(clipboardData, copy, RetryTimes, RetryDelay);
                 }
 
                 return true;
             }
 
             return false;
+        }
+
+        private static object WrapBitmapDataObject(IDataObject data)
+        {
+            if (data is ComTypes.IDataObject comDataObject &&
+                data.GetDataPresent(DataFormats.Bitmap, false) &&
+                data.GetData(DataFormats.Bitmap, false) is Image bitmapImage)
+            {
+                return new NonLeakingBitmapDataObject(comDataObject, bitmapImage);
+            }
+
+            return data;
+        }
+
+        // Work around a .NET WinForms DataObject bug where rendering CF_BITMAP
+        // converts Bitmap.GetHbitmap() via CopyImage without deleting the
+        // intermediate DIBSECTION HBITMAP, leaking one full-frame GDI bitmap
+        // and its backing private memory on every clipboard copy.
+        private sealed class NonLeakingBitmapDataObject : ComTypes.IDataObject
+        {
+            private const short CF_BITMAP = 2;
+            private const uint IMAGE_BITMAP = 0;
+
+            private readonly ComTypes.IDataObject inner;
+            private readonly Image bitmapImage;
+
+            public NonLeakingBitmapDataObject(ComTypes.IDataObject inner, Image bitmapImage)
+            {
+                this.inner = inner;
+                this.bitmapImage = bitmapImage;
+            }
+
+            public void GetData(ref ComTypes.FORMATETC format, out ComTypes.STGMEDIUM medium)
+            {
+                if (format.cfFormat == CF_BITMAP && (format.tymed & ComTypes.TYMED.TYMED_GDI) != 0)
+                {
+                    IntPtr hDib = IntPtr.Zero;
+                    IntPtr hDdb;
+
+                    try
+                    {
+                        if (bitmapImage is Bitmap bmp)
+                        {
+                            hDib = bmp.GetHbitmap();
+                        }
+                        else
+                        {
+                            using (Bitmap copy = new Bitmap(bitmapImage))
+                            {
+                                hDib = copy.GetHbitmap();
+                            }
+                        }
+
+                        hDdb = NativeClipboardGdiMethods.CopyImage(hDib, IMAGE_BITMAP, 0, 0, 0);
+                        if (hDdb == IntPtr.Zero)
+                        {
+                            throw new Win32Exception(Marshal.GetLastWin32Error());
+                        }
+                    }
+                    finally
+                    {
+                        if (hDib != IntPtr.Zero)
+                        {
+                            NativeClipboardGdiMethods.DeleteObject(hDib);
+                        }
+                    }
+
+                    medium = new ComTypes.STGMEDIUM
+                    {
+                        tymed = ComTypes.TYMED.TYMED_GDI,
+                        unionmember = hDdb,
+                        pUnkForRelease = null
+                    };
+                    return;
+                }
+
+                inner.GetData(ref format, out medium);
+            }
+
+            public void GetDataHere(ref ComTypes.FORMATETC format, ref ComTypes.STGMEDIUM medium) => inner.GetDataHere(ref format, ref medium);
+            public int QueryGetData(ref ComTypes.FORMATETC format) => inner.QueryGetData(ref format);
+            public int GetCanonicalFormatEtc(ref ComTypes.FORMATETC formatIn, out ComTypes.FORMATETC formatOut) => inner.GetCanonicalFormatEtc(ref formatIn, out formatOut);
+            public void SetData(ref ComTypes.FORMATETC formatIn, ref ComTypes.STGMEDIUM medium, bool release) => inner.SetData(ref formatIn, ref medium, release);
+            public ComTypes.IEnumFORMATETC EnumFormatEtc(ComTypes.DATADIR direction) => inner.EnumFormatEtc(direction);
+            public int DAdvise(ref ComTypes.FORMATETC pFormatetc, ComTypes.ADVF advf, ComTypes.IAdviseSink adviseSink, out int connection) => inner.DAdvise(ref pFormatetc, advf, adviseSink, out connection);
+            public void DUnadvise(int connection) => inner.DUnadvise(connection);
+            public int EnumDAdvise(out ComTypes.IEnumSTATDATA enumAdvise) => inner.EnumDAdvise(out enumAdvise);
+        }
+
+        private static class NativeClipboardGdiMethods
+        {
+            [DllImport("user32.dll", SetLastError = true)]
+            public static extern IntPtr CopyImage(IntPtr hImage, uint uType, int cx, int cy, uint fuFlags);
+
+            [DllImport("gdi32.dll", SetLastError = true)]
+            [return: MarshalAs(UnmanagedType.Bool)]
+            public static extern bool DeleteObject(IntPtr hObject);
         }
 
         public static bool Clear()
