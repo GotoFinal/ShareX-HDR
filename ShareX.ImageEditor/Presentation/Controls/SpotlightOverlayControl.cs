@@ -128,4 +128,10 @@ public class SpotlightOverlayControl : SKCanvasControl
         _cachedSourceReference = null;
         _cachedBlurAmount = -1;
     }
+
+    public override void Dispose()
+    {
+        ClearBlurCache();
+        base.Dispose();
+    }
 }

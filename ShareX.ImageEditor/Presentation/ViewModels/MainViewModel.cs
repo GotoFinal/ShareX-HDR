@@ -38,7 +38,7 @@ using System.Collections.ObjectModel;
 
 namespace ShareX.ImageEditor.Presentation.ViewModels
 {
-    public partial class MainViewModel : ViewModelBase
+    public partial class MainViewModel : ViewModelBase, IDisposable
     {
         public sealed class GradientPreset
         {
@@ -296,9 +296,14 @@ namespace ShareX.ImageEditor.Presentation.ViewModels
             get => _previewImage;
             set
             {
+                Bitmap? previous = _previewImage;
                 if (SetProperty(ref _previewImage, value))
                 {
                     OnPreviewImageChanged(value);
+                    if (previous != null && !ReferenceEquals(previous, value))
+                    {
+                        previous.Dispose();
+                    }
                 }
             }
         }
@@ -1366,6 +1371,39 @@ namespace ShareX.ImageEditor.Presentation.ViewModels
         private void ExitEditor()
         {
             RequestClose();
+        }
+
+        public void Dispose()
+        {
+            CancelNotifications();
+
+            PreviewImage = null;
+
+            _currentSourceImage?.Dispose();
+            _currentSourceImage = null;
+
+            _originalSourceImage?.Dispose();
+            _originalSourceImage = null;
+
+            _preEffectImage?.Dispose();
+            _preEffectImage = null;
+
+            _latestEffectPreviewImage?.Dispose();
+            _latestEffectPreviewImage = null;
+
+            _rotateCustomAngleOriginalBitmap?.Dispose();
+            _rotateCustomAngleOriginalBitmap = null;
+
+            CanvasBackground = Brushes.Transparent;
+            _backgroundBitmap?.Dispose();
+            _backgroundBitmap = null;
+
+            _editorCore = null;
+
+            if (ReferenceEquals(Current, this))
+            {
+                Current = null!;
+            }
         }
     }
 }

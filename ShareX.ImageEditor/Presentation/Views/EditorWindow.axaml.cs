@@ -66,11 +66,13 @@ namespace ShareX.ImageEditor.Presentation.Views
             // Defer image loading until EditorView is loaded and subscribed
             this.Loaded += OnWindowLoaded;
 
-            _viewModel.CloseRequested += (s, e) =>
-            {
-                _allowClose = true;
-                Close();
-            };
+            _viewModel.CloseRequested += OnCloseRequested;
+        }
+
+        private void OnCloseRequested(object? sender, EventArgs e)
+        {
+            _allowClose = true;
+            Close();
         }
 
         protected override void OnClosing(WindowClosingEventArgs e)
@@ -89,7 +91,22 @@ namespace ShareX.ImageEditor.Presentation.Views
         {
             ReleaseHdrPreview();
             SaveWindowState();
-            base.OnClosed(e);
+
+            try
+            {
+                base.OnClosed(e);
+            }
+            finally
+            {
+                Resized -= OnWindowResized;
+                Loaded -= OnWindowLoaded;
+                _viewModel.CloseRequested -= OnCloseRequested;
+                ReleaseOverlaySourceOperationExport();
+                this.FindControl<EditorView>(nameof(EditorViewControl))?.DisposeEditorResources();
+                _viewModel.Dispose();
+                DataContext = null;
+                SKGraphics.PurgeAllCaches();
+            }
         }
 
         private void InitializeComponent()

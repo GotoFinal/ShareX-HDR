@@ -67,6 +67,7 @@ namespace ShareX.ImageEditor.Presentation.Views
         // Sync flags to prevent loop between VM.PreviewImage <-> Core.SourceImage
         private bool _isSyncingFromVM;
         private bool _isSyncingToVM;
+        private bool _isDisposed;
         private bool _skipNextCoreImageChanged;
         private bool _suppressNextHistoryDirtyMark;
         private bool _pendingZoomToFitOnOpen;
@@ -83,6 +84,7 @@ namespace ShareX.ImageEditor.Presentation.Views
 
         // Window-level key handler reference (so shortcuts work regardless of focus)
         private Window? _parentWindow;
+        private MainViewModel? _subscribedViewModel;
         private readonly ThemeVariantScope? _editorThemeScope;
         private IPlatformSettings? _platformSettings;
 
@@ -119,6 +121,11 @@ namespace ShareX.ImageEditor.Presentation.Views
 
                 Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
+                    if (_isDisposed)
+                    {
+                        return;
+                    }
+
                     if (_canvasControl != null)
                     {
                         _canvasControl.Initialize((int)_editorCore.CanvasSize.Width, (int)_editorCore.CanvasSize.Height);
@@ -469,14 +476,17 @@ namespace ShareX.ImageEditor.Presentation.Views
 
             if (DataContext is MainViewModel vm)
             {
+                DetachViewModelEvents();
+                _subscribedViewModel = vm;
+
                 vm.AttachEditorCore(_editorCore);
                 _editorCore.ActiveTool = vm.ActiveTool;
                 HookAnnotationToolbarEvents();
 
-                vm.DeleteRequested += (s, args) => PerformDelete();
-                vm.UndoRequested += (s, args) => PerformUndo();
-                vm.RedoRequested += (s, args) => PerformRedo();
-                vm.ClearAnnotationsRequested += (s, args) => ClearAllAnnotations();
+                vm.DeleteRequested += OnDeleteRequested;
+                vm.UndoRequested += OnUndoRequested;
+                vm.RedoRequested += OnRedoRequested;
+                vm.ClearAnnotationsRequested += OnClearAnnotationsRequested;
 
                 // Subscribe to new context menu events
                 vm.CutAnnotationRequested += OnCutRequested;
@@ -550,34 +560,108 @@ namespace ShareX.ImageEditor.Presentation.Views
                 _parentWindow.Activated -= OnWindowActivated;
                 _parentWindow.PositionChanged -= OnHdrPreviewWindowPositionChanged;
                 _parentWindow.PropertyChanged -= OnHdrPreviewParentWindowPropertyChanged;
+                _parentWindow = null;
             }
 
-            if (DataContext is MainViewModel vm)
-            {
-                vm.PropertyChanged -= OnViewModelPropertyChanged;
-                vm.DeselectRequested -= OnDeselectRequested;
-                vm.ZoomToFitRequested -= OnZoomToFitRequested;
-                vm.NewImageRequested -= OnNewImageRequested;
-                vm.OpenImageRequested -= OnOpenImageRequested;
-                vm.StartScreenRequested -= OnStartScreenRequested;
-                vm.LoadFromClipboardRequested -= OnLoadFromClipboardRequested;
-                vm.LoadFromUrlRequested -= OnLoadFromUrlRequested;
-                vm.LoadRecentFileRequested -= OnLoadRecentFileRequested;
-                vm.CopyRequested -= OnCopyImageRequested;
-                vm.SaveRequested -= OnSaveRequested;
-                vm.SaveAsRequested -= OnSaveAsRequested;
-                vm.OpenOptionsPanelRequested -= OnOpenOptionsPanelRequested;
-                vm.FileMenuRequested -= OnFileMenuRequested;
-                vm.ImageInsertionRequested -= OnImageInsertionRequested;
-                vm.EmojiInsertionRequested -= OnEmojiInsertionRequested;
-            }
+            DetachViewModelEvents();
 
             UnhookAnnotationToolbarEvents();
             StopEasterEggs();
             _selectionController.RequestUpdateEffect -= OnRequestUpdateEffect;
+            _selectionController.SelectionChanged -= OnSelectionChanged;
             ClearEffectPreviewCache();
             SetPlatformSettings(null);
             DisposeHdrPreview();
+        }
+
+        private void OnDeleteRequested(object? sender, EventArgs e) => PerformDelete();
+        private void OnUndoRequested(object? sender, EventArgs e) => PerformUndo();
+        private void OnRedoRequested(object? sender, EventArgs e) => PerformRedo();
+        private void OnClearAnnotationsRequested(object? sender, EventArgs e) => ClearAllAnnotations();
+
+        private void DetachViewModelEvents()
+        {
+            var vm = _subscribedViewModel ?? DataContext as MainViewModel;
+            _subscribedViewModel = null;
+
+            if (vm == null)
+            {
+                return;
+            }
+
+            vm.DeleteRequested -= OnDeleteRequested;
+            vm.UndoRequested -= OnUndoRequested;
+            vm.RedoRequested -= OnRedoRequested;
+            vm.ClearAnnotationsRequested -= OnClearAnnotationsRequested;
+            vm.CutAnnotationRequested -= OnCutRequested;
+            vm.CopyAnnotationRequested -= OnCopyRequested;
+            vm.PasteRequested -= OnPasteRequested;
+            vm.DuplicateRequested -= OnDuplicateRequested;
+            vm.FlattenRequested -= OnFlattenRequested;
+            vm.CanvasFocusRequested -= OnCanvasFocusRequested;
+            vm.PropertyChanged -= OnViewModelPropertyChanged;
+            vm.DeselectRequested -= OnDeselectRequested;
+            vm.ZoomToFitRequested -= OnZoomToFitRequested;
+            vm.NewImageRequested -= OnNewImageRequested;
+            vm.OpenImageRequested -= OnOpenImageRequested;
+            vm.StartScreenRequested -= OnStartScreenRequested;
+            vm.LoadFromClipboardRequested -= OnLoadFromClipboardRequested;
+            vm.LoadFromUrlRequested -= OnLoadFromUrlRequested;
+            vm.LoadRecentFileRequested -= OnLoadRecentFileRequested;
+            vm.CopyRequested -= OnCopyImageRequested;
+            vm.SaveRequested -= OnSaveRequested;
+            vm.SaveAsRequested -= OnSaveAsRequested;
+            vm.OpenOptionsPanelRequested -= OnOpenOptionsPanelRequested;
+            vm.FileMenuRequested -= OnFileMenuRequested;
+            vm.ImageInsertionRequested -= OnImageInsertionRequested;
+            vm.EmojiInsertionRequested -= OnEmojiInsertionRequested;
+        }
+
+        internal void DisposeEditorResources()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = true;
+            LayoutUpdated -= OnLayoutUpdated;
+            DataContextChanged -= OnEditorDataContextChanged;
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+
+            if (_parentWindow != null)
+            {
+                _parentWindow.KeyDown -= OnKeyDown;
+                _parentWindow.KeyUp -= OnKeyUp;
+                _parentWindow.Activated -= OnWindowActivated;
+                _parentWindow.PositionChanged -= OnHdrPreviewWindowPositionChanged;
+                _parentWindow.PropertyChanged -= OnHdrPreviewParentWindowPropertyChanged;
+                _parentWindow = null;
+            }
+
+            DetachViewModelEvents();
+            UnhookAnnotationToolbarEvents();
+            StopEasterEggs();
+            _selectionController.RequestUpdateEffect -= OnRequestUpdateEffect;
+            _selectionController.SelectionChanged -= OnSelectionChanged;
+            SetPlatformSettings(null);
+            ClearEffectPreviewCache();
+            DisposeHdrPreview();
+
+            var annotationCanvas = this.FindControl<Canvas>("AnnotationCanvas");
+            if (annotationCanvas != null)
+            {
+                foreach (Control child in annotationCanvas.Children.OfType<Control>())
+                {
+                    (child.Tag as IDisposable)?.Dispose();
+                }
+
+                annotationCanvas.Children.Clear();
+            }
+
+            this.FindControl<SpotlightOverlayControl>("SpotlightOverlayControl")?.Dispose();
+            _canvasControl?.Dispose();
+            _editorCore.Dispose();
         }
 
         private void OnEditorDataContextChanged(object? sender, EventArgs e)

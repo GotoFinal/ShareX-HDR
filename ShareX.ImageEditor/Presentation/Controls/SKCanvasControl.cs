@@ -36,9 +36,10 @@ namespace ShareX.ImageEditor.Presentation.Controls;
 /// A control that allows direct SkiaSharp rendering into a WriteableBitmap.
 /// This acts as the high-performance raster layer.
 /// </summary>
-public class SKCanvasControl : Control
+public class SKCanvasControl : Control, IDisposable
 {
     private WriteableBitmap? _bitmap;
+    private bool _isDisposed;
     private object _lock = new object();
 
     /// <summary>
@@ -50,6 +51,8 @@ public class SKCanvasControl : Control
 
         lock (_lock)
         {
+            if (_isDisposed) return;
+
             if (_bitmap?.PixelSize.Width == width && _bitmap?.PixelSize.Height == height)
                 return;
 
@@ -77,10 +80,10 @@ public class SKCanvasControl : Control
     /// </summary>
     public void Draw(Action<SKCanvas> drawAction)
     {
-        if (_bitmap == null) return;
-
         lock (_lock)
         {
+            if (_isDisposed || _bitmap == null) return;
+
             using (var buffer = _bitmap.Lock())
             {
                 var info = new SKImageInfo(
@@ -108,9 +111,13 @@ public class SKCanvasControl : Control
     /// <summary>
     /// Releases resources
     /// </summary>
-    public void Dispose()
+    public virtual void Dispose()
     {
-        _bitmap?.Dispose();
-        _bitmap = null;
+        lock (_lock)
+        {
+            _isDisposed = true;
+            _bitmap?.Dispose();
+            _bitmap = null;
+        }
     }
 }
