@@ -1901,9 +1901,17 @@ namespace ShareX
 
             if (bmp != null)
             {
-                using SKBitmap skBitmap = GdiBitmapToSkBitmap(bmp);
-                skBitmapResult = AvaloniaIntegration.ShowEditorDialog(skBitmap, taskSettings.ToolsSettingsReference.ImageEditorOptions,
-                    events, taskMode, filePath);
+                SKBitmap skBitmap;
+                using (bmp)
+                {
+                    skBitmap = GdiBitmapToSkBitmap(bmp);
+                }
+
+                using (skBitmap)
+                {
+                    skBitmapResult = AvaloniaIntegration.ShowEditorDialog(skBitmap, taskSettings.ToolsSettingsReference.ImageEditorOptions,
+                        events, taskMode, filePath);
+                }
             }
             else
             {

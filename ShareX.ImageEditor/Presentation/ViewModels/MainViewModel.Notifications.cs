@@ -38,6 +38,7 @@ namespace ShareX.ImageEditor.Presentation.ViewModels
 
         private int _notificationVersion;
         private bool _isNotificationHovered;
+        private CancellationTokenSource? _notificationCts;
 
         [ObservableProperty]
         private bool _isNotificationVisible;
@@ -251,59 +252,113 @@ namespace ShareX.ImageEditor.Presentation.ViewModels
             return result;
         }
 
+        private void CancelNotifications()
+        {
+            Interlocked.Increment(ref _notificationVersion);
+            Volatile.Write(ref _isNotificationHovered, false);
+
+            var cts = Interlocked.Exchange(ref _notificationCts, null);
+            if (cts != null)
+            {
+                try
+                {
+                    cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                finally
+                {
+                    cts.Dispose();
+                }
+            }
+        }
+
         private async Task ShowNotificationAsync(string message, string? icon, TimeSpan duration)
         {
             int notificationVersion = Interlocked.Increment(ref _notificationVersion);
 
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            var newCts = new CancellationTokenSource();
+            var previousCts = Interlocked.Exchange(ref _notificationCts, newCts);
+            if (previousCts != null)
             {
-                NotificationMessage = message;
-                NotificationIcon = icon ?? string.Empty;
-                IsNotificationVisible = true;
-                IsNotificationOpen = true;
-            });
-
-            await Task.Delay(duration);
-
-            await WaitForNotificationHoverExitAsync(notificationVersion);
-
-            if (notificationVersion != Volatile.Read(ref _notificationVersion))
-            {
-                return;
+                try
+                {
+                    previousCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                finally
+                {
+                    previousCts.Dispose();
+                }
             }
 
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            CancellationToken token = newCts.Token;
+
+            try
             {
-                if (notificationVersion == Volatile.Read(ref _notificationVersion))
+                await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    IsNotificationOpen = false;
+                    if (token.IsCancellationRequested || notificationVersion != Volatile.Read(ref _notificationVersion))
+                    {
+                        return;
+                    }
+
+                    NotificationMessage = message;
+                    NotificationIcon = icon ?? string.Empty;
+                    IsNotificationVisible = true;
+                    IsNotificationOpen = true;
+                });
+
+                await Task.Delay(duration, token);
+
+                await WaitForNotificationHoverExitAsync(notificationVersion, token);
+
+                if (token.IsCancellationRequested || notificationVersion != Volatile.Read(ref _notificationVersion))
+                {
+                    return;
                 }
-            });
 
-            await Task.Delay(NotificationHideDuration);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (!token.IsCancellationRequested && notificationVersion == Volatile.Read(ref _notificationVersion))
+                    {
+                        IsNotificationOpen = false;
+                    }
+                });
 
-            if (notificationVersion != Volatile.Read(ref _notificationVersion))
-            {
-                return;
+                await Task.Delay(NotificationHideDuration, token);
+
+                if (token.IsCancellationRequested || notificationVersion != Volatile.Read(ref _notificationVersion))
+                {
+                    return;
+                }
+
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (!token.IsCancellationRequested && notificationVersion == Volatile.Read(ref _notificationVersion))
+                    {
+                        NotificationMessage = string.Empty;
+                        NotificationIcon = string.Empty;
+                        IsNotificationVisible = false;
+                        Volatile.Write(ref _isNotificationHovered, false);
+                    }
+                });
             }
-
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            catch (OperationCanceledException)
             {
-                if (notificationVersion == Volatile.Read(ref _notificationVersion))
-                {
-                    NotificationMessage = string.Empty;
-                    NotificationIcon = string.Empty;
-                    IsNotificationVisible = false;
-                    Volatile.Write(ref _isNotificationHovered, false);
-                }
-            });
+            }
         }
 
-        private async Task WaitForNotificationHoverExitAsync(int notificationVersion)
+        private async Task WaitForNotificationHoverExitAsync(int notificationVersion, CancellationToken token)
         {
-            while (notificationVersion == Volatile.Read(ref _notificationVersion) && Volatile.Read(ref _isNotificationHovered))
+            while (!token.IsCancellationRequested &&
+                notificationVersion == Volatile.Read(ref _notificationVersion) &&
+                Volatile.Read(ref _isNotificationHovered))
             {
-                await Task.Delay(NotificationHoverPollInterval);
+                await Task.Delay(NotificationHoverPollInterval, token);
             }
         }
     }

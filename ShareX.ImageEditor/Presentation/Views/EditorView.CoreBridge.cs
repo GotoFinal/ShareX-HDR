@@ -78,7 +78,7 @@ namespace ShareX.ImageEditor.Presentation.Views
 
         private void RenderCore()
         {
-            if (_canvasControl == null) return;
+            if (_isDisposed || _canvasControl == null) return;
             // Hybrid rendering: Render only background + raster effects from Core
             // Vector annotations are handled by Avalonia Canvas
             _canvasControl.Draw(canvas => _editorCore.Render(canvas));
